@@ -4,12 +4,18 @@ import itertools
 import json
 import os
 import socket
+import threading
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("VROXEL_BRIDGE_PORT", "8765"))
 TIMEOUT = 35  # a little longer than McpBridge's main-thread timeout
 
 _ids = itertools.count(1)
+
+# At most 5 requests at a time, as many as VRoxel runs in one frame (McpBridge.MaxRequestsPerFrame): it runs commands
+# on its main thread, and a larger burst of parallel calls (e.g. many block volumes) stalls its frames and can crash it
+MAX_PARALLEL = 5
+_in_flight = threading.BoundedSemaphore(MAX_PARALLEL)
 
 
 class BridgeError(Exception):
@@ -26,7 +32,7 @@ def call(command, **args):
 
     # One connection per call, so restarting Play mode never leaves a stale socket behind
     try:
-        with socket.create_connection((HOST, PORT), timeout=TIMEOUT) as connection:
+        with _in_flight, socket.create_connection((HOST, PORT), timeout=TIMEOUT) as connection:
             connection.sendall((json.dumps(request) + "\n").encode("utf-8"))
             with connection.makefile("r", encoding="utf-8") as reader:
                 line = reader.readline()

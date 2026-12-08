@@ -123,6 +123,19 @@ public class Bond : MonoBehaviour
         }
     }
 
+    // Size of one bond cell in meters: the unit the bond's blocks repeat in
+    public Vector3 CellSize { get { return new Vector3(xSize * scaledXSpacing, ySize * scaledYSpacing, zSize * scaledZSpacing); } }
+
+    // Centers of one cell's blocks relative to the cell's base, in meters at the current scale
+    public Vector3[] GetCellBlockOffsets()
+    {
+        List<Vector3> offsets = new List<Vector3>();
+        foreach (Transform[] cellBlocks in blocks)
+            foreach (Transform block in cellBlocks)
+                offsets.Add(block.localPosition * scale);
+        return offsets.ToArray();
+    }
+
     public GPUInstancerPrefab[] PartPrefabs { get { return partPrefabs; } }
 
     public string BondName { get { return bondName; } }

@@ -3,15 +3,17 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
-// MCP commands for the scene around the avatars: its bounds, and saving and loading the design
+// MCP commands for the scene around the avatars: its bounds and groups, and saving and loading the design
 public static class SceneCommands
 {
     public static void Register(McpBridge bridge)
     {
         bridge.Register("get_assembly_bounds", GetAssemblyBounds);
+        bridge.Register("get_assembly_groups", GetAssemblyGroups);
         bridge.Register("save_scene", SaveScene);
         bridge.Register("load_scene", LoadScene);
         bridge.Register("list_saved_scenes", ListSavedScenes);
@@ -153,6 +155,109 @@ public static class SceneCommands
             size = ToArray(worldMax - worldMin),
             grid_spacing = ToArray(halfCell * 2)
         };
+    }
+
+    // More groups than this go to a file, whose path the model gets to process it with a script
+    const int InlineGroups = 100;
+
+    // The assembly as groups of connected blocks (AssemblyGroups), largest first, each with its block count, centroid,
+    // bounds, fill ratio and part types; split_storeys cuts them at their floor slabs. Bounds are padded by half a
+    // grid spacing, as in get_assembly_bounds.
+    static object GetAssemblyGroups(JObject args)
+    {
+        BlockContainer container = BlockContainer.Container;
+        Bond bond = GameManager.Bond;
+        if (container == null || bond == null)
+            throw new McpException("No block assembly in this scene");
+
+        Dictionary<PositionKey, PositionEntry> blocks = container.BlockDictionary;
+        if (blocks == null || blocks.Count == 0)
+            return new { block_count = 0, group_count = 0 };
+
+        float linkDistance = (float?)args["link_distance"] ?? 0;
+        if (args["link_distance"] != null && linkDistance <= 0)
+            throw new McpException("link_distance must be above 0 meters");
+        bool splitStoreys = (bool?)args["split_storeys"] ?? false;
+
+        PositionKey[] keys = new PositionKey[blocks.Count];
+        int[] types = new int[blocks.Count];
+        int n = 0;
+        foreach (KeyValuePair<PositionKey, PositionEntry> block in blocks)
+        {
+            keys[n] = block.Key;
+            types[n++] = block.Value.blockType;
+        }
+
+        AssemblyGroups.Result result = AssemblyGroups.Compute(bond, keys, types, linkDistance, splitStoreys);
+
+        Vector3 halfCell = new Vector3(bond.XSpacing, bond.YSpacing, bond.ZSpacing) / 2;
+        float blocksPerCubicMeter = bond.BlocksPerCubicMeter;
+        string[] typeNames = bond.PartPrefabs.Select(prefab => prefab != null && prefab.prefabPrototype != null ? prefab.prefabPrototype.name : "type").ToArray();
+
+        List<JObject> groups = new List<JObject>(result.groups.Count);
+        for (int i = 0; i < result.groups.Count; ++i)
+        {
+            AssemblyGroups.Group group = result.groups[i];
+            Vector3 min = group.min - halfCell;
+            Vector3 max = group.max + halfCell;
+            Vector3 size = max - min;
+            float volume = size.x * size.y * size.z;
+
+            JObject entry = new JObject
+            {
+                ["id"] = i,
+                ["blocks"] = group.blocks,
+                ["center"] = JArray.FromObject(ToArray(group.centroid)),
+                ["min"] = JArray.FromObject(ToArray(min)),
+                ["max"] = JArray.FromObject(ToArray(max)),
+                ["fill"] = volume > 0 && blocksPerCubicMeter > 0 ? Mathf.Min(1, Mathf.Round(group.blocks / (volume * blocksPerCubicMeter) * 100) / 100) : 0
+            };
+            if (splitStoreys)
+            {
+                entry["component"] = group.component;
+                entry["storey"] = group.storey;
+            }
+            if (typeNames.Length > 1)
+            {
+                JObject perType = new JObject();
+                for (int t = 0; t < group.typeCounts.Length && t < typeNames.Length; ++t)
+                    if (group.typeCounts[t] > 0)
+                        perType[typeNames[t]] = group.typeCounts[t];
+                entry["types"] = perType;
+            }
+            groups.Add(entry);
+        }
+
+        JObject response = new JObject
+        {
+            ["block_count"] = blocks.Count,
+            ["group_count"] = groups.Count,
+            ["components"] = result.components,
+            ["link_distance"] = Round(result.linkDistance),
+            ["default_link_distance"] = Round(AssemblyGroups.DefaultLinkDistance(bond)),
+            ["split_storeys"] = splitStoreys
+        };
+
+        if (groups.Count <= InlineGroups)
+        {
+            response["groups"] = new JArray(groups);
+            return response;
+        }
+
+        // Too many to read: the whole result as a JSON file, and the largest groups here
+        string folder = Path.Combine(Path.GetTempPath(), "VRoxel");
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, "assembly_groups_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".json");
+        JObject file = (JObject)response.DeepClone();
+        file["groups"] = new JArray(groups);
+        File.WriteAllText(path, file.ToString(Formatting.None));
+
+        int[] largest = Enumerable.Range(0, groups.Count).OrderByDescending(i => (int)groups[i]["blocks"]).ThenBy(i => i).Take(10).ToArray();
+        response["file"] = path;
+        response["note"] = "Over " + InlineGroups + " groups: the file holds this object with all groups in \"groups\"; " +
+            "process it with a script instead of reading it. largest_groups are the 10 largest";
+        response["largest_groups"] = new JArray(largest.Select(i => groups[i]));
+        return response;
     }
 
     static float[] ToArray(Vector3 v)
