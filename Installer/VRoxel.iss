@@ -15,7 +15,7 @@
 
 #define MyAppName "VRoxel"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.512"
+  #define MyAppVersion "0.513"
 #endif
 #define MyAppPublisher "dMA"
 #define MyAppURL "https://www.igd.uni-hannover.de/de/dma/"
