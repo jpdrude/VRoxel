@@ -34,7 +34,9 @@ mcp = MCPServer(
     "vroxel",
     instructions=(
         "Controls avatars in VRoxel, a VR tool for architectural design. Units are meters, Y is up, "
-        "yaw is in degrees clockwise around Y seen from above (0 faces +Z, 90 faces +X). VRoxel must be in Play mode.\n"
+        "yaw is in degrees clockwise around Y seen from above (0 faces +Z, 90 faces +X). VRoxel must be in Play mode. "
+        "Call at most 5 of these tools in parallel, and only for small, quick work such as small block volumes; run large "
+        "volumes and other heavy calls one at a time. VRoxel runs them on its main thread, and bigger bursts stall or crash it.\n"
         "Clips: call list_animations first; names follow category_actionName. cycle_motion is how far one clip "
         "cycle moves the avatar in its own frame (right / forward in meters, turn in degrees), for the 181 cm model: "
         "a smaller or taller avatar takes shorter or longer steps, so non-vertical clips move it body_scale times as "
@@ -185,8 +187,21 @@ def get_ground_height(x: float, z: float) -> dict:
 @mcp.tool()
 def get_assembly_bounds() -> dict:
     """Bounding box of the user's block assembly in world space: min / max / center / size in meters, block count
-    and grid spacing. Use it to place avatars in or around the design."""
+    and grid spacing. Use it to place avatars in or around the design; get_assembly_groups shows its parts."""
     return call("get_assembly_bounds")
+
+
+@mcp.tool()
+def get_assembly_groups(
+    link_distance: Annotated[Optional[float], Field(gt=0, description="Blocks whose centers are at most this far apart (meters) belong to one group. Omit for the building system's default (default_link_distance in the result), which links touching blocks; larger values merge nearby pieces")] = None,
+    split_storeys: Annotated[bool, Field(description="Cut each group into storeys at its floor slabs (at least 2 m apart); groups then carry component and storey")] = False,
+) -> dict:
+    """The user's block assembly as groups of connected blocks, largest first: per group its block count, center
+    (mean of the block centers), min / max bounds in meters, fill (share of the bounding box filled with blocks, 0-1:
+    low for shells, frames and scattered blocks) and, for building systems with several part types, blocks per type.
+    A connected building is one group unless split_storeys is set. Over 100 groups the result holds only the 10
+    largest and a path to a JSON file with all of them: process that file with a script rather than reading it."""
+    return call("get_assembly_groups", link_distance=link_distance, split_storeys=split_storeys)
 
 
 @mcp.tool()
@@ -323,9 +338,35 @@ def create_block_volume(
     """Add or remove a volume of building blocks on the active bond's grid; the blocks are the user's design edits and
     go on the user's undo (one step per volume). The block count is estimated first: over 200,000 blocks nothing is
     generated and the result says needs_confirmation, so ask the user, and over 1,000,000 also advise against it
-    (VRoxel gets slow); call again with confirm=true only if the user agrees. get_assembly_bounds shows the design."""
+    (VRoxel gets slow); call again with confirm=true only if the user agrees. get_assembly_bounds shows the design.
+    For more than a couple of volumes use create_block_volumes."""
     return call("create_block_volume", shape=shape, mode=mode, center=center, size=size, radius=radius, height=height,
                 axis_start=axis_start, axis_end=axis_end, estimate_only=estimate_only, confirm=confirm)
+
+
+class BlockVolume(BaseModel):
+    shape: Annotated[Literal["box", "sphere", "cylinder", "capsule"], Field(description="box: center + size (axis aligned); sphere: center + radius; cylinder: center + radius + height (vertical); capsule: axis_start + axis_end + radius")]
+    center: Point = None
+    size: Annotated[Optional[list[float]], Field(min_length=3, max_length=3, description="Box size [x, y, z] in meters")] = None
+    radius: Annotated[Optional[float], Field(gt=0, description="Radius in meters")] = None
+    height: Annotated[Optional[float], Field(gt=0, description="Cylinder height in meters")] = None
+    axis_start: Annotated[Optional[list[float]], Field(min_length=3, max_length=3, description="Capsule axis start [x, y, z]")] = None
+    axis_end: Annotated[Optional[list[float]], Field(min_length=3, max_length=3, description="Capsule axis end [x, y, z]")] = None
+
+
+@mcp.tool()
+def create_block_volumes(
+    volumes: Annotated[list[BlockVolume], Field(min_length=1, max_length=1000, description="The volumes, up to 1000")],
+    mode: Annotated[Literal["add", "remove"], Field(description="'add' fills every volume with building blocks, 'remove' empties them")] = "add",
+    estimate_only: Annotated[bool, Field(description="Only count the blocks the volumes would hold")] = False,
+    confirm: Annotated[bool, Field(description="Set only after the user explicitly agreed to over 200,000 blocks in total")] = False,
+) -> dict:
+    """Add or remove many volumes of building blocks in one call, e.g. to clear dozens of leftover blocks (a sphere of
+    about 0.09 m radius around a block's center takes exactly that block). VRoxel runs 5 volumes per frame and answers
+    when all are done, with the blocks each volume changed (changed_per_volume, in order) so you can check them. One
+    undo step for the whole call. The total block estimate needs the user's confirmation as in create_block_volume."""
+    return call("create_block_volumes", volumes=[v.model_dump(exclude_none=True) for v in volumes], mode=mode,
+                estimate_only=estimate_only, confirm=confirm)
 
 
 @mcp.tool()

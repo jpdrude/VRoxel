@@ -211,7 +211,7 @@ public class CharacterEditor : MonoBehaviour
     public void StartImportDialog()
     {
         // Animations saved through the MCP bridge load as an alternative to motion capture
-        FileBrowser.SetFilters(true, new FileBrowser.Filter("FBX", ".fbx"), new FileBrowser.Filter("VRoxel Avatar Animation", AnimationFileCommands.Extension));
+        FileBrowser.SetFilters(true, new FileBrowser.Filter("FBX", new string[2] { ".fbx", AnimationFileCommands.Extension }), new FileBrowser.Filter("VRoxel Avatar Animation", AnimationFileCommands.Extension));
         FileBrowser.SetDefaultFilter(".fbx");
 
         FileBrowser.ShowLoadDialog(OnImportSuccess, OnCancel, FileBrowser.PickMode.Files, false);
